@@ -173,6 +173,18 @@ impl PdfFile {
     pub fn set_trim(&mut self, page: usize, finished: [f64; 4]) -> Result<(), EditError> {
         paths::set_trim(&mut self.0, page, finished)
     }
+
+    /// Una copia con timbri, commenti, campi e firme disegnati nel contenuto delle pagine, come li
+    /// mostra l'anteprima: per stampare la pagina con [`nest_document`], che copia solo il
+    /// contenuto. Il file di partenza non cambia.
+    pub fn with_annotations_drawn(&self) -> Result<PdfFile, EditError> {
+        let mut doc = self.0.clone();
+        let mut any = 0usize;
+        for page in 0..self.page_count() {
+            any = any.saturating_add(frame::draw_annotations(&mut doc, page)?);
+        }
+        Ok(if any == 0 { self.clone() } else { PdfFile(doc) })
+    }
 }
 
 /// Una copia del documento da scrivere in un altro thread, per l'anteprima.

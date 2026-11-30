@@ -1524,7 +1524,13 @@ fn build(
     let _ = cad_unit_mm;
     // La sorgente: per i disegni la si rifà con le linee dello spessore giusto sulla carta.
     let file = match source {
-        Source::Pdf(bytes) => PdfFile::from_bytes(bytes.as_ref().clone()).map_err(|e| e.to_string())?,
+        Source::Pdf(bytes) => {
+            let file = PdfFile::from_bytes(bytes.as_ref().clone()).map_err(|e| e.to_string())?;
+            // Timbri, commenti e campi compilati si vedono nell'anteprima ma stanno fuori dal
+            // contenuto della pagina: si disegnano dentro, se no il foglio li perde (#26). Se
+            // non si riesce si stampa almeno la pagina.
+            file.with_annotations_drawn().unwrap_or(file)
+        }
         Source::Image(img, size) => {
             let mut png = Vec::new();
             img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -1790,6 +1796,73 @@ mod tests {
         assert!(r > 200 && g < 60 && b < 60, "{r} {g} {b}");
         let (r, g, b) = px(((e + s * 120.0) * k) as u32, ((f + s * 150.0) * k) as u32);
         assert!(r > 200 && g > 200 && b > 200, "{r} {g} {b}");
+    }
+
+    /// Un PDF A4 vuoto con un timbro blu (annotazione) a tutta pagina, fra 100 e 500 punti.
+    fn stamped_a4() -> Vec<u8> {
+        let ap = "0 0 1 rg 0 0 10 10 re f";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Annots [4 0 R] >>"
+                .to_string(),
+            "<< /Type /Annot /Subtype /Stamp /Rect [100 100 500 500] /F 4 /AP << /N 5 0 R >> >>".to_string(),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{ap}\nendstream",
+                ap.len() + 1
+            ),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for off in offsets {
+            out.extend(format!("{off:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn i_timbri_del_pdf_vanno_in_stampa() {
+        // Segnalazione #26: i timbri si vedevano nell'anteprima ma non uscivano sul foglio.
+        let c = Choice {
+            caption: false,
+            mode: Mode::Fit,
+            ..Choice::default()
+        };
+        let sheets = plan(0, Size::new(210.0, 297.0), 1.0, &c);
+        let pdf = build(
+            &Source::Pdf(Arc::new(stamped_a4())),
+            &sheets,
+            &[None],
+            &BTreeMap::new(),
+            None,
+            1.0,
+            1.0,
+            4.0,
+        )
+        .unwrap();
+        let pages = winfiles_thumbs::PdfPages::open(pdf).unwrap();
+        let img = pages.render(0, 297).unwrap();
+        // Il centro del timbro (300 punti da sinistra, 542 dall'alto) sul foglio.
+        let [s, e, f] = sheets[0].place;
+        let k = img.width as f64 / sheets[0].size.w;
+        let mm = |pt: f64| pt * 25.4 / 72.0;
+        let (x, y) = (((e + s * mm(300.0)) * k) as u32, ((f + s * mm(542.0)) * k) as u32);
+        let i = ((y * img.width + x) * 4) as usize;
+        let (r, g, b) = (img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]);
+        assert!(r < 60 && g < 60 && b > 200, "{r} {g} {b}");
     }
 
     #[test]

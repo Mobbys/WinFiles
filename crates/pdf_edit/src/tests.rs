@@ -1734,3 +1734,83 @@ fn ogni_copia_porta_solo_i_suoi_tracciati() {
     }
     assert!(is_white(pixel(&img, 100, 50)));
 }
+
+/// Una pagina 200 × 100 punti vuota con tre annotazioni: un timbro blu (aspetto 10 × 10 messo in
+/// un riquadro 20 × 20), un commento nascosto verde e un campo a stati ("On" blu).
+fn annotated_page() -> PdfFile {
+    let blue = "0 0 1 rg 0 0 10 10 re f";
+    let green = "0 1 0 rg 0 0 10 10 re f";
+    let form = |s: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{s}\nendstream",
+            s.len() + 1
+        )
+    };
+    let bytes = pdf_extra(
+        &[TestPage {
+            media: [0.0, 0.0, 200.0, 100.0],
+            trim: None,
+            rotate: 0,
+            content: "",
+            resources: "<< >> /Annots [5 0 R 7 0 R 8 0 R]",
+        }],
+        &[
+            "<< /Type /Annot /Subtype /Stamp /Rect [100 40 120 60] /F 4 /AP << /N 6 0 R >> >>",
+            &form(blue),
+            "<< /Type /Annot /Subtype /Square /Rect [20 20 40 40] /F 2 /AP << /N 9 0 R >> >>",
+            "<< /Type /Annot /Subtype /Widget /Rect [150 20 170 40] /AS /On /AP << /N << /On 6 0 R /Off 9 0 R >> >> >>",
+            &form(green),
+        ],
+    );
+    PdfFile::from_bytes(bytes).unwrap()
+}
+
+/// La pagina intera su un foglio della sua misura, come fa la Stampa di Visualizza.
+fn printed(file: &PdfFile) -> (Vec<u8>, u32, u32) {
+    let sheet = NestSheet {
+        width: pt_to_mm(200.0),
+        height: pt_to_mm(100.0),
+        pieces: vec![SheetPiece {
+            source: 0,
+            page: 0,
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            clip: Vec::new(),
+            hide: Vec::new(),
+        }],
+        lines: Vec::new(),
+    };
+    let out = nest_document(&[file], &[sheet], None).unwrap();
+    render(&Pdf::new(out.to_bytes().unwrap()).unwrap(), 0)
+}
+
+#[test]
+fn timbri_e_campi_si_perdevano_in_stampa() {
+    // Il difetto della segnalazione #26: la pagina copiata nel foglio porta solo il contenuto.
+    let img = printed(&annotated_page());
+    assert!(is_white(pixel(&img, 110, 50)));
+}
+
+#[test]
+fn timbri_e_campi_vanno_in_stampa_come_in_anteprima() {
+    let file = annotated_page().with_annotations_drawn().unwrap();
+    let img = printed(&file);
+    // Il timbro, ingrandito al suo riquadro, e il campo nello stato scelto.
+    assert!(is_blue(pixel(&img, 110, 50)), "{:?}", pixel(&img, 110, 50));
+    assert!(is_blue(pixel(&img, 101, 41)));
+    assert!(is_white(pixel(&img, 98, 50)));
+    assert!(is_blue(pixel(&img, 160, 70)));
+    // Il commento nascosto resta nascosto.
+    assert!(is_white(pixel(&img, 30, 70)));
+    // E la pagina stessa, riletta, mostra il timbro una volta sola (niente più annotazioni).
+    let again = render(&Pdf::new(file.to_bytes().unwrap()).unwrap(), 0);
+    assert!(is_blue(pixel(&again, 110, 50)));
+    let page = organize::pages(&file.0).unwrap()[0].obj;
+    assert!(file.0.get(page).as_dict().unwrap().get(b"Annots").is_none());
+}
+
+#[test]
+fn senza_annotazioni_la_pagina_resta_uguale() {
+    let file = PdfFile::from_bytes(pdf(&[page([0.0, 0.0, 200.0, 100.0], 0, RED_TOP_LEFT)])).unwrap();
+    let drawn = file.with_annotations_drawn().unwrap();
+    assert_eq!(drawn.to_bytes().unwrap(), file.to_bytes().unwrap());
+}

@@ -1076,3 +1076,144 @@ pub(crate) fn bleed_boxes(
         },
     )
 }
+
+/// Al massimo tante annotazioni disegnate per pagina: oltre, il file è sospetto.
+const MAX_ANNOTATIONS: usize = 10_000;
+
+/// L'aspetto da disegnare di un'annotazione, come lo sceglie l'anteprima (hayro): il flusso
+/// `/AP /N`, oppure fra gli stati quello indicato da `/AS` (se manca, "Off").
+fn appearance(doc: &mut Document, d: &Dict) -> Option<ObjRef> {
+    let ap = doc.resolve(d.get(b"AP")?);
+    let n = ap.as_dict()?.get(b"N")?.clone();
+    let pick = |o: &Object, doc: &Document| match o {
+        Object::Ref(r) if matches!(&*doc.get(*r), Object::Stream(_)) => Some(*r),
+        _ => None,
+    };
+    if let Some(r) = pick(&n, doc) {
+        return Some(r);
+    }
+    let states = doc.resolve(&n);
+    let states = states.as_dict()?;
+    let chosen = d
+        .name(b"AS")
+        .and_then(|s| states.get(s))
+        .and_then(|o| pick(o, doc));
+    chosen.or_else(|| states.get(b"Off").and_then(|o| pick(o, doc)))
+}
+
+/// ISO 32000 §12.5.5: la matrice che porta il riquadro dell'aspetto (con la sua `/Matrix`) sul
+/// rettangolo dell'annotazione.
+fn placement(doc: &Document, form: ObjRef, rect: [f64; 4]) -> Option<Matrix> {
+    let obj = doc.get(form);
+    let Object::Stream(st) = &*obj else {
+        return None;
+    };
+    let nums = |k: &[u8]| -> Option<Vec<f64>> {
+        let o = doc.resolve(st.dict.get(k)?);
+        o.as_array()?.iter().map(|x| doc.resolve(x).as_f64()).collect()
+    };
+    let b = nums(b"BBox").filter(|b| b.len() == 4)?;
+    let m: Matrix = match nums(b"Matrix").as_deref() {
+        Some(&[a, b, c, d, e, f]) => [a, b, c, d, e, f],
+        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    };
+    let corners = [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])].map(|(x, y)| apply(&m, x, y));
+    let (x0, x1) = corners
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, z), p| (a.min(p.0), z.max(p.0)));
+    let (y0, y1) = corners
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, z), p| (a.min(p.1), z.max(p.1)));
+    if !(x1 - x0 > 1e-9 && y1 - y0 > 1e-9) {
+        return None;
+    }
+    let (sx, sy) = ((rect[2] - rect[0]) / (x1 - x0), (rect[3] - rect[1]) / (y1 - y0));
+    let out = [sx, 0.0, 0.0, sy, rect[0] - x0 * sx, rect[1] - y0 * sy];
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+/// Disegna nel contenuto della pagina `index` le annotazioni che l'anteprima mostra (timbri,
+/// commenti, campi dei moduli, firme), poi le toglie dalla pagina: chi copia solo il contenuto
+/// (la Stampa di Visualizza) le porta così sul foglio. Restano fuori quelle nascoste. Il numero
+/// di annotazioni disegnate.
+pub(crate) fn draw_annotations(doc: &mut Document, index: usize) -> Result<usize, EditError> {
+    let number = index.saturating_add(1);
+    let page = organize::pages(doc)?
+        .get(index)
+        .map(|p| p.obj)
+        .ok_or(EditError::NoPage(number))?;
+    let Some(list) = doc
+        .get(page)
+        .as_dict()
+        .and_then(|d| d.get(b"Annots"))
+        .map(|a| doc.resolve(a))
+        .and_then(|a| a.as_array().cloned())
+    else {
+        return Ok(0);
+    };
+    let mut ops = String::new();
+    let mut drawn: Vec<(String, ObjRef)> = Vec::new();
+    let resources = inherited(doc, page, b"Resources")
+        .map(|r| doc.resolve(&r).as_dict().cloned().unwrap_or_default())
+        .unwrap_or_default();
+    let mut xobjects = resources
+        .get(b"XObject")
+        .map(|x| doc.resolve(x))
+        .and_then(|x| x.as_dict().cloned())
+        .unwrap_or_default();
+    for entry in list.iter().take(MAX_ANNOTATIONS) {
+        let Some(d) = doc.resolve(entry).as_dict().cloned() else {
+            continue;
+        };
+        // Come l'anteprima: fuori solo le nascoste.
+        let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
+        if flags & 2 != 0 {
+            continue;
+        }
+        let rect = d.get(b"Rect").map(|r| doc.resolve(r)).and_then(|r| {
+            r.as_array().map(|a| {
+                a.iter()
+                    .filter_map(|x| doc.resolve(x).as_f64())
+                    .collect::<Vec<_>>()
+            })
+        });
+        let Some(&[x0, y0, x1, y1]) = rect.as_deref() else {
+            continue;
+        };
+        let rect = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+        let Some(form) = appearance(doc, &d) else {
+            continue;
+        };
+        let Some(m) = placement(doc, form, rect) else {
+            continue;
+        };
+        let mut k = drawn.len();
+        let name = loop {
+            let name = format!("WFAnnot{k}");
+            if !xobjects.contains(name.as_bytes()) {
+                break name;
+            }
+            k = k.saturating_add(1);
+        };
+        xobjects.set(name.as_bytes().to_vec(), Object::Ref(form));
+        ops.push_str(&format!("q {} cm /{name} Do Q\n", m.map(num).join(" ")));
+        drawn.push((name, form));
+    }
+    if drawn.is_empty() {
+        return Ok(0);
+    }
+    // Il contenuto di prima chiuso fra q e Q, così il suo stato grafico non tocca le annotazioni.
+    let mut body = b"q\n".to_vec();
+    body.extend(content(doc, page, number)?);
+    body.extend(b"Q\n");
+    body.extend(ops.as_bytes());
+    let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), &body)));
+    let mut resources = resources;
+    resources.set(b"XObject".to_vec(), Object::Dict(xobjects));
+    doc.update_dict(page, |d| {
+        d.set(b"Resources".to_vec(), Object::Dict(resources));
+        d.set(b"Contents".to_vec(), Object::Ref(contents));
+        d.remove(b"Annots");
+    })?;
+    Ok(drawn.len())
+}
