@@ -1954,6 +1954,7 @@ mod tests {
             1.0,
             1.0,
             4.0,
+            false,
         )
         .unwrap();
         let pages = winfiles_thumbs::PdfPages::open(pdf).unwrap();
