@@ -1950,3 +1950,49 @@ fn rettangolo_con_angoli_arrotondati() {
     assert!((top - r[1]).abs() < 1e-6);
     assert!(rounded_rect([0.0, 0.0, -1.0, 5.0], 2.0).is_empty());
 }
+
+#[test]
+fn fustella_a_misura_su_piu_pagine_in_un_passo() {
+    let mut e = editor(&[
+        page([0.0, 0.0, 200.0, 150.0], 0, WITH_CROP_MARKS),
+        page([0.0, 0.0, 200.0, 150.0], 0, WITH_CROP_MARKS),
+        page([0.0, 0.0, 200.0, 100.0], 0, RED_TOP_LEFT),
+    ]);
+    let f = e.scan_page(0).unwrap().crop_marks().unwrap();
+    e.add_die_rects(&[(0, f), (1, f)], 2.0, &die_taglio(), false)
+        .unwrap();
+    let spot = |p: &PathInfo| matches!(&p.line, Some(l) if matches!(l.ink, Ink::Spot { .. }));
+    for page in [0, 1] {
+        assert_eq!(
+            e.scan_page(page)
+                .unwrap()
+                .paths
+                .iter()
+                .filter(|p| spot(p))
+                .count(),
+            1
+        );
+    }
+    assert!(!e.scan_page(2).unwrap().paths.iter().any(spot));
+    assert!(e.undo());
+    assert!(!e.scan_page(1).unwrap().paths.iter().any(spot));
+    assert!(e.add_die_rects(&[], 0.0, &die_taglio(), false).is_err());
+}
+
+#[test]
+fn fustella_a_misura_senza_sovrastampa() {
+    let mut e = editor(&[page([0.0, 0.0, 200.0, 150.0], 0, WITH_CROP_MARKS)]);
+    let f = e.scan_page(0).unwrap().crop_marks().unwrap();
+    let die = NewDie {
+        overprint: false,
+        ..die_taglio()
+    };
+    e.add_die_rect(0, f, 0.0, &die, false).unwrap();
+    let scan = e.scan_page(0).unwrap();
+    let line = scan
+        .paths
+        .iter()
+        .find_map(|p| p.line.as_ref().filter(|l| matches!(l.ink, Ink::Spot { .. })))
+        .unwrap();
+    assert!(!line.overprint);
+}
