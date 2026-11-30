@@ -766,6 +766,17 @@ pub fn bleed_beyond(f: [f64; 4], content: [f64; 4]) -> [f64; 4] {
 pub fn check(scan: &PageScan, inks: &[InkName]) -> Check {
     let mut dies: Vec<(String, Role, Group)> = Vec::new();
     let mut suspects: Vec<Group> = Vec::new();
+    // I crocini non sono filetti sospetti: linee corte aperte fuori dal formato che indicano.
+    let marks = scan.crop_marks();
+    let is_mark = |p: &PathInfo| {
+        marks.is_some_and(|m| {
+            let b = p.bounds;
+            p.fill.is_none()
+                && !p.closed()
+                && p.length <= CROP_MARK_MAX * p.parts.len().max(1) as f64
+                && (b[2] <= m[0] + 0.3 || b[0] >= m[2] - 0.3 || b[3] <= m[1] + 0.3 || b[1] >= m[3] - 0.3)
+        })
+    };
     let mut content: Option<[f64; 4]> = None;
     let page = [0.0, 0.0, scan.width, scan.height];
     let clip = |b: [f64; 4]| {
@@ -823,6 +834,7 @@ pub fn check(scan: &PageScan, inks: &[InkName]) -> Check {
         if let (Some(l), None) = (&p.line, &p.fill)
             && l.ink.is_process()
             && l.width <= HAIRLINE_MAX
+            && !is_mark(p)
         {
             match suspects
                 .iter_mut()
@@ -869,7 +881,7 @@ pub fn check(scan: &PageScan, inks: &[InkName]) -> Check {
         sources.push((t, Finish::Trim));
     }
     // I crocini, se non dicono la stessa cosa del TrimBox.
-    if let Some(m) = scan.crop_marks()
+    if let Some(m) = marks
         && scan
             .trim
             .is_none_or(|t| t.iter().zip(m).any(|(a, b)| (a - b).abs() > 0.1))
@@ -1441,62 +1453,68 @@ impl PathTool {
                 );
             }
             ui.add_space(6.0);
-            egui::Grid::new("fustella-misura-campi")
-                .num_columns(2)
-                .spacing(vec2(8.0, 6.0))
-                .show(ui, |ui| {
-                    let mm_field = |ui: &mut egui::Ui, v: &mut f64, max: f64, decimals: usize| {
-                        crate::fluent::number(
-                            ui,
-                            90.0,
-                            egui::DragValue::new(v)
-                                .range(0.0..=max)
-                                .speed(0.05)
-                                .custom_formatter(move |v, _| {
-                                    format!("{} mm", format_number(v, decimals, true))
-                                })
-                                .custom_parser(|text| {
-                                    let clean = text.trim().trim_end_matches("mm").trim().replace(',', ".");
-                                    clean.parse::<f64>().ok()
-                                }),
-                        )
-                    };
-                    ui.label(egui::RichText::new("Tinta").color(t.text_dim));
-                    ui.horizontal(|ui| {
-                        let edit = egui::TextEdit::singleline(&mut self.die_name)
-                            .hint_text("Nome della tinta")
-                            .desired_width((ui.available_width() - 48.0).max(80.0));
-                        crate::fluent::text_field(ui, edit);
-                        egui::ComboBox::from_id_salt("fustella-misura-nomi")
-                            .icon(crate::fluent::combo_icon)
-                            .selected_text("")
-                            .width(28.0)
-                            .show_ui(ui, |ui| {
-                                for i in inks.iter() {
-                                    let text = format!("{}  ·  {}", i.name, i.role.label());
-                                    if ui.selectable_label(self.die_name == i.name, text).clicked() {
-                                        self.die_name = i.name.clone();
-                                        self.die_cmyk = i.color();
-                                    }
-                                }
-                            })
-                            .response
-                            .on_hover_text("I nomi usati di recente");
-                    });
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Spessore").color(t.text_dim));
-                    mm_field(ui, &mut self.die_width, 5.0, 2);
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Angoli").color(t.text_dim));
-                    mm_field(ui, &mut self.rect_radius, 500.0, 1)
-                        .on_hover_text("Il raggio degli angoli arrotondati; 0 per gli angoli vivi");
-                    ui.end_row();
-                });
+            let mm_field = |ui: &mut egui::Ui, v: &mut f64, max: f64, decimals: usize| {
+                crate::fluent::number(
+                    ui,
+                    90.0,
+                    egui::DragValue::new(v)
+                        .range(0.0..=max)
+                        .speed(0.05)
+                        .custom_formatter(move |v, _| format!("{} mm", format_number(v, decimals, true)))
+                        .custom_parser(|text| {
+                            let clean = text.trim().trim_end_matches("mm").trim().replace(',', ".");
+                            clean.parse::<f64>().ok()
+                        }),
+                )
+            };
+            let label = |ui: &mut egui::Ui, text: &str| {
+                ui.allocate_ui_with_layout(
+                    vec2(64.0, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(64.0);
+                        ui.label(egui::RichText::new(text).color(t.text_dim));
+                    },
+                );
+            };
+            ui.horizontal(|ui| {
+                label(ui, "Tinta");
+                let edit = egui::TextEdit::singleline(&mut self.die_name)
+                    .hint_text("Nome della tinta")
+                    .desired_width((ui.available_width() - 48.0).max(60.0));
+                crate::fluent::text_field(ui, edit);
+                egui::ComboBox::from_id_salt("fustella-misura-nomi")
+                    .icon(crate::fluent::combo_icon)
+                    .selected_text("")
+                    .width(28.0)
+                    .show_ui(ui, |ui| {
+                        for i in inks.iter() {
+                            let text = format!("{}  ·  {}", i.name, i.role.label());
+                            if ui.selectable_label(self.die_name == i.name, text).clicked() {
+                                self.die_name = i.name.clone();
+                                self.die_cmyk = i.color();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("I nomi usati di recente");
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                label(ui, "Spessore");
+                mm_field(ui, &mut self.die_width, 5.0, 2);
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                label(ui, "Angoli");
+                mm_field(ui, &mut self.rect_radius, 500.0, 1)
+                    .on_hover_text("Il raggio degli angoli arrotondati; 0 per gli angoli vivi");
+            });
             if from != Finish::Trim {
                 ui.add_space(4.0);
                 ui.add(crate::fluent::checkbox(
                     &mut self.rect_trim,
-                    "Scrivi anche il formato finito nel PDF (TrimBox)",
+                    "Scrivi anche il TrimBox",
                 ))
                 .on_hover_text(
                     "Il formato finito diventa il TrimBox e la pagina il BleedBox. Attenzione: \
@@ -2593,6 +2611,67 @@ fn card_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un PDF di una pagina 200 × 150 punti con questo contenuto.
+    fn one_page(content: &str) -> PageScan {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Contents 4 0 R /Resources << >> >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len() + 1
+            ),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(b"xref\n0 5\n0000000000 65535 f \n");
+        for off in offsets {
+            out.extend(format!("{off:010} 00000 n \n").bytes());
+        }
+        out.extend(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+        winfiles_pdf_edit::PdfFile::from_bytes(out)
+            .unwrap()
+            .scan_page(0)
+            .unwrap()
+    }
+
+    #[test]
+    fn i_crocini_danno_il_formato_finito_e_non_sono_filetti_sospetti() {
+        let scan = one_page(
+            "1 0 0 rg 20 20 160 110 re f 0 0 0 1 K 0.25 w \
+             30 5 m 30 15 l S 170 5 m 170 15 l S 30 135 m 30 145 l S 170 135 m 170 145 l S \
+             5 30 m 15 30 l S 185 30 m 195 30 l S 5 120 m 15 120 l S 185 120 m 195 120 l S",
+        );
+        let c = check(&scan, &default_inks());
+        assert!(c.suspects.is_empty(), "{:?}", c.suspects);
+        let (f, from) = c.finished.unwrap();
+        assert_eq!(from, Finish::Marks);
+        assert!((f[2] - f[0] - winfiles_geom::pt_to_mm(140.0)).abs() < 0.05);
+        // L'abbondanza si misura dai crocini: 10 punti per lato.
+        for b in c.bleed.unwrap() {
+            assert!((b - winfiles_geom::pt_to_mm(10.0)).abs() < 0.05, "{b}");
+        }
+    }
+
+    #[test]
+    fn un_filetto_chiuso_resta_sospetto_anche_con_i_crocini() {
+        let scan = one_page(
+            "0 0 0 1 K 0.25 w \
+             30 5 m 30 15 l S 170 5 m 170 15 l S 30 135 m 30 145 l S 170 135 m 170 145 l S \
+             5 30 m 15 30 l S 185 30 m 195 30 l S 5 120 m 15 120 l S 185 120 m 195 120 l S \
+             0 1 0 0 K 30 30 140 90 re S",
+        );
+        let c = check(&scan, &default_inks());
+        assert_eq!(c.suspects.len(), 1);
+        assert_eq!(c.suspects[0].ids.len(), 1);
+    }
 
     #[test]
     fn il_ruolo_si_indovina_dal_nome() {
