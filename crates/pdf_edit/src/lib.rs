@@ -653,14 +653,35 @@ impl Editor {
         die: &NewDie,
         write_trim: bool,
     ) -> Result<(), EditError> {
-        let outline = marks::rounded_rect(finished, radius);
-        if outline.len() < 4 || finished[2] - finished[0] < 1.0 || finished[3] - finished[1] < 1.0 {
-            return Err(EditError::Invalid("formato finito non valido".into()));
+        self.add_die_rects(&[(page, finished)], radius, die, write_trim)
+    }
+
+    /// Come [`Editor::add_die_rect`], su più pagine, ognuna col suo formato finito, in un solo
+    /// passo da annullare.
+    pub fn add_die_rects(
+        &mut self,
+        pages: &[(usize, [f64; 4])],
+        radius: f64,
+        die: &NewDie,
+        write_trim: bool,
+    ) -> Result<(), EditError> {
+        if pages.is_empty() {
+            return Err(EditError::Invalid("nessuna pagina".into()));
+        }
+        let mut outlines = Vec::with_capacity(pages.len());
+        for (page, finished) in pages {
+            let outline = marks::rounded_rect(*finished, radius);
+            if outline.len() < 4 || finished[2] - finished[0] < 1.0 || finished[3] - finished[1] < 1.0 {
+                return Err(EditError::Invalid("formato finito non valido".into()));
+            }
+            outlines.push((*page, *finished, outline));
         }
         self.edit("Crea fustella a misura", |d| {
-            paths::draw_die(d, page, &[outline], die)?;
-            if write_trim {
-                paths::set_trim(d, page, finished)?;
+            for (page, finished, outline) in outlines {
+                paths::draw_die(d, page, &[outline], die)?;
+                if write_trim {
+                    paths::set_trim(d, page, finished)?;
+                }
             }
             Ok(())
         })

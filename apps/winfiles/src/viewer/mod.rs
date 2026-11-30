@@ -17,6 +17,7 @@ use crate::icons;
 use crate::theme::{Tokens, semibold};
 
 pub mod annot;
+mod fustella;
 mod info;
 pub mod load;
 mod office;
@@ -60,6 +61,8 @@ pub enum SideTab {
     Spots,
     Layers,
     Quotes,
+    /// La fustella a misura (solo i PDF).
+    Die,
 }
 
 /// Come si è arrivati al file, per le frecce.
@@ -201,6 +204,8 @@ pub struct ViewerModule {
     pub cad_dark: bool,
     /// I nomi delle tinte di taglio conosciuti (quelli di Modifica PDF).
     pub inks: Vec<crate::pdf::tracciati::InkName>,
+    /// La fustella a misura (scheda Fustella).
+    die: crate::pdf::misura::RectDie,
     /// Il punto del puntatore sulla pagina, in mm.
     pointer_mm: Option<[f64; 2]>,
     /// Ultimo cambio di pagina con la rotella, per non saltarne dieci con un colpo solo.
@@ -240,6 +245,7 @@ impl ViewerModule {
             calibrations: std::collections::BTreeMap::new(),
             cad_dark: true,
             inks: Vec::new(),
+            die: Default::default(),
             pointer_mm: None,
             last_flip: 0.0,
             next_id: 1,
@@ -924,6 +930,19 @@ impl ViewerModule {
                     .clicked()
                     {
                         self.toggle_side(SideTab::Quotes);
+                    }
+                    let pdf = self.doc().is_some_and(|d| d.kind == ViewKind::Pdf);
+                    if icons::button(
+                        ui,
+                        "frame",
+                        "Fustella a misura: una fustella sul formato finito, l'abbondanza resta",
+                        self.side_open && self.side_tab == SideTab::Die,
+                        has && pdf,
+                        32.0,
+                    )
+                    .clicked()
+                    {
+                        self.toggle_side(SideTab::Die);
                     }
                 }
                 let height = left.min_rect().height().max(38.0) + 8.0;
@@ -1634,6 +1653,10 @@ impl ViewerModule {
                 }
             }
         }
+        // La fustella a misura che si sta per creare.
+        if self.side_open && self.side_tab == SideTab::Die {
+            self.die.paint(ui, paper, |p| mm_to(p[0], p[1]));
+        }
         // I riquadri: al vivo (verde) e abbondanza (blu).
         if self.show_boxes {
             let dash = |r: [f64; 4], c: Color32| {
@@ -1931,6 +1954,9 @@ impl ViewerModule {
             _ => {}
         }
         tabs.push((SideTab::Quotes, "Quote"));
+        if kind == ViewKind::Pdf {
+            tabs.push((SideTab::Die, "Fustella"));
+        }
         if !tabs.iter().any(|(s, _)| *s == self.side_tab) {
             self.side_tab = SideTab::Info;
         }
@@ -1968,6 +1994,7 @@ impl ViewerModule {
                 SideTab::Info => self.info_panel(ui, unit),
                 SideTab::Spots => self.spots_panel(ui, unit),
                 SideTab::Layers => self.layers_panel(ui, unit),
+                SideTab::Die => self.die_panel(ui, unit),
                 SideTab::Quotes => {
                     if let Some(a) = self.quotes.panel(ui, unit) {
                         match a {

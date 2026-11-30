@@ -5,6 +5,7 @@
 
 mod contorno;
 mod dialogs;
+pub mod misura;
 mod render;
 pub mod tracciati;
 
@@ -2277,6 +2278,7 @@ impl PdfModule {
         });
         ui.add_space(6.0);
         let page = self.current;
+        self.paths.pages = self.chosen().len();
         match self.paths.panel(&mut ui, unit, &mut self.inks, &spots) {
             None => {}
             Some(tracciati::Request::Restyle(ids, change)) => {
@@ -2343,26 +2345,17 @@ impl PdfModule {
                 });
                 self.paths.outline.on = false;
             }
-            Some(tracciati::Request::DieRect {
-                finished,
-                radius,
-                die,
-                write_trim,
-            }) => {
+            Some(tracciati::Request::DieRect(go)) => {
+                let pages = self.chosen();
+                let inks = self.inks.clone();
+                let rect = self.paths.rect.clone();
+                rect.remember(&mut self.inks);
+                let die = rect.new_die();
                 self.apply(|e| {
-                    e.add_die_rect(page, finished, radius, &die, write_trim)?;
-                    let size = winfiles_geom::format_size(
-                        winfiles_geom::Size::new(finished[2] - finished[0], finished[3] - finished[1]),
-                        unit,
-                    );
-                    Ok(if write_trim {
-                        format!(
-                            "Fustella «{}» di {size} creata, formato finito scritto nel PDF",
-                            die.name.trim()
-                        )
-                    } else {
-                        format!("Fustella «{}» di {size} creata", die.name.trim())
-                    })
+                    let (done, skipped) = misura::plan(go, page, &pages, &inks, |p| e.scan_page(p).ok());
+                    let trim = rect.write_trim && go.from != tracciati::Finish::Trim;
+                    e.add_die_rects(&done, rect.radius, &die, trim)?;
+                    Ok(misura::done_text(&die.name, done.len(), &skipped, go.from, trim))
                 });
             }
             Some(tracciati::Request::Die(ids, die)) => {

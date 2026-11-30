@@ -37,3 +37,18 @@ TrimBox, dalla fustella, da un filetto o dalla grafica: i crocini erano solo esc
 - La pagina, l'abbondanza e i crocini restano come sono; la fustella è in sovrastampa con la
   tinta e lo spessore della fustella (Taglio, 0,5 mm di partenza).
 - Passando sul pulsante la fustella si vede sulla pagina prima di crearla.
+
+## Aggiornamento (2026-11-30, dopo la prova di Michel)
+- **Più pagine in un passo**: in Modifica PDF la fustella va su tutte le pagine scelte
+  nell'elenco; su ognuna il formato finito si prende allo stesso modo della pagina che si vede
+  (TrimBox, crocini…). Le pagine senza quel formato finito restano senza, e il messaggio le
+  elenca. Con i tracciati scelti vale solo la pagina che si vede. `Editor::add_die_rects`, un
+  solo passo da annullare.
+- **Tinta**: niente più tendina dei nomi usati; una casella per il nome (di partenza
+  «Fustella», scelta di Michel), la ruota dei colori e una casella «Sovrastampa», **spenta** di
+  partenza (Michel). Il nome scritto si ricorda comunque come tinta di taglio, perché il controllo
+  della pagina lo riconosca.
+- **Visualizza**: scheda «Fustella» nel pannello a destra (solo PDF) con la stessa scheda
+  (`pdf::misura::RectDie`). Visualizza non cambia i file: «Salva con fustella» crea la fustella su
+  tutte le pagine e chiede dove salvare, proponendo «<nome> fustella.pdf» accanto all'originale
+  (si può anche sovrascrivere), poi apre il risultato.
