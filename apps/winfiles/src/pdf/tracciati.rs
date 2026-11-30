@@ -1365,9 +1365,12 @@ impl PathTool {
                 ui,
                 &sources,
                 unit,
-                self.pages,
-                !c.dies.is_empty(),
-                "Crea fustella",
+                super::misura::Place {
+                    pages: self.pages,
+                    has_die: !c.dies.is_empty(),
+                    button: "Crea fustella",
+                },
+                None,
             )
             .map(Request::DieRect)
     }
