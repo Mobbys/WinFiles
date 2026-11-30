@@ -41,3 +41,4 @@ Una decisione si cambia con un nuovo ADR che sostituisce il precedente, mai risc
 | [0040](0040-annotazioni-uniche.md) | Le stesse annotazioni in Miniature e in Visualizza, in proporzione alla pagina | Accettata |
 | [0041](0041-disegni-nelle-miniature.md) | Disegni DXF, DWG, PLT e SVG nelle Miniature con il lettore di Visualizza | Accettata |
 | [0042](0042-lavori-nel-file-delle-note.md) | Il file delle note riapre il lavoro in cui sono state scritte | Accettata |
+| [0043](0043-fustella-a-misura-e-crocini.md) | Fustella a misura del formato finito, letto anche dai crocini | Accettata |

@@ -18,8 +18,10 @@ use winfiles_pdf_edit::{NestSheet, PdfFile, SheetPiece};
 use super::annot::Notes;
 use super::load::{CadChoice, Content, Facts, Opened, Renderer, ViewKind};
 use crate::app::{segmented, stepper};
+use crate::prefs::Sides;
 use crate::printing::{PrinterScan, pick};
 use crate::theme::{Tokens, semibold};
+use craft_print::Duplex;
 
 /// Il numero massimo di fogli di una stampa: oltre, quasi certamente è un errore di scala.
 pub const MAX_SHEETS: usize = 400;
@@ -78,6 +80,8 @@ pub struct Choice {
     pub gray: bool,
     /// I disegni CAD tutti in nero.
     pub cad_black: bool,
+    /// Fronte e retro (con i tasselli si stampa sempre solo fronte).
+    pub sides: Sides,
 }
 
 impl Default for Choice {
@@ -97,6 +101,7 @@ impl Default for Choice {
             annotations: true,
             gray: false,
             cad_black: true,
+            sides: Sides::One,
         }
     }
 }
@@ -109,6 +114,16 @@ impl Choice {
         self.overlap = ok(self.overlap, 0.0, 50.0, 10.0);
         self.margin = ok(self.margin, 0.0, 30.0, 4.0);
         self
+    }
+
+    /// Il fronte e retro da chiedere alla stampante: solo fronte con i tasselli (vanno incollati
+    /// uno accanto all'altro) e con una stampante che dice di non saperlo fare.
+    pub fn duplex(&self, two_sided: Option<bool>) -> Duplex {
+        if self.tiles || two_sided == Some(false) {
+            Duplex::Off
+        } else {
+            self.sides.duplex()
+        }
     }
 
     /// Lo spazio in fondo al foglio per la didascalia, in mm (0 senza).
@@ -1031,6 +1046,42 @@ impl PrintPage {
             );
         });
 
+        label(ui, "Fronte e retro");
+        let two_sided = self.two_sided();
+        ui.add_enabled_ui(!self.choice.tiles && two_sided != Some(false), |ui| {
+            let mut shown = self.choice.duplex(two_sided);
+            let before = shown;
+            segmented(
+                ui,
+                "visualizza-stampa-fronte-retro",
+                &mut shown,
+                &[
+                    (Duplex::Off, "No"),
+                    (Duplex::LongEdge, "Lato lungo"),
+                    (Duplex::ShortEdge, "Lato corto"),
+                ],
+            );
+            if shown != before {
+                self.choice.sides = Sides::from_duplex(shown);
+            }
+        });
+        let hint = if self.choice.tiles {
+            Some("Con i tasselli si stampa solo fronte: vanno incollati uno accanto all'altro.")
+        } else if two_sided == Some(false) {
+            Some("Questa stampante non stampa fronte e retro.")
+        } else {
+            match self.choice.sides {
+                Sides::One => None,
+                Sides::LongEdge => Some("Si gira come un libro: giusto per i fogli verticali."),
+                Sides::ShortEdge => {
+                    Some("Si gira dal basso, come un calendario: giusto per i fogli orizzontali.")
+                }
+            }
+        };
+        if let Some(h) = hint {
+            ui.add(egui::Label::new(egui::RichText::new(h).size(12.5).color(t.text_dim)).wrap());
+        }
+
         label(ui, "Opzioni");
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Copie").color(t.text));
@@ -1101,16 +1152,11 @@ impl PrintPage {
         } else if count == 0 {
             format!("Troppi fogli (oltre {MAX_SHEETS}): scegli una scala più piccola")
         } else {
-            let total = count.saturating_mul(self.copies as usize);
-            format!(
-                "{count} {} {}{}",
-                if count == 1 { "foglio" } else { "fogli" },
+            summary_text(
+                count,
                 self.choice.paper.name(),
-                if self.copies > 1 {
-                    format!(" × {} copie = {total}", self.copies)
-                } else {
-                    String::new()
-                }
+                self.copies,
+                self.choice.duplex(self.two_sided()) != Duplex::Off,
             )
         };
         ui.label(
@@ -1150,6 +1196,16 @@ impl PrintPage {
             }
         });
         result
+    }
+
+    /// Se la stampante scelta sa stampare fronte e retro (`None`: non si sa, o non ancora letto).
+    fn two_sided(&self) -> Option<bool> {
+        let name = self.choice.printer.as_ref()?;
+        self.printers
+            .list()
+            .into_iter()
+            .find(|p| &p.name == name)?
+            .two_sided
     }
 
     fn calibration(&self, calibrations: &BTreeMap<String, Calibration>) -> Option<Calibration> {
@@ -1469,11 +1525,15 @@ impl PrintPage {
         let true_mm = self.true_mm;
         let cad_unit_mm = self.cad_unit_mm;
         let margin = self.choice.margin;
+        let duplex = self.choice.duplex(self.two_sided());
+        // Fronte e retro con più copie e fogli dispari: un retro bianco in fondo, perché ogni copia
+        // cominci su un foglio nuovo e non sul retro dell'ultimo della copia prima.
+        let blank_back = needs_blank_back(sheets.len(), self.copies, duplex);
         let job = craft_print::Job {
             printer: self.choice.printer.clone(),
             copies: self.copies.max(1),
             collate: true,
-            duplex: Some(craft_print::Duplex::Off),
+            duplex: Some(duplex),
             scaling: craft_print::Scaling::Exact,
             grayscale: self.choice.gray,
             title: super::file_name(&self.path),
@@ -1493,6 +1553,7 @@ impl PrintPage {
                     true_mm,
                     cad_unit_mm,
                     margin,
+                    blank_back,
                 )
                 .and_then(|pdf| {
                     craft_print::submit_with_progress(&pdf, &job, &mut |_, _| {})
@@ -1508,6 +1569,37 @@ impl PrintPage {
     }
 }
 
+/// Il riepilogo in fondo al pannello: fogli, copie e, con il fronte e retro, i fogli di carta.
+fn summary_text(count: usize, paper: &str, copies: u32, duplex: bool) -> String {
+    let copies = copies.max(1) as usize;
+    // Con il fronte e retro un foglio di stampa è una facciata della carta.
+    let word = match (duplex, count == 1) {
+        (true, true) => "facciata",
+        (true, false) => "facciate",
+        (false, true) => "foglio",
+        (false, false) => "fogli",
+    };
+    let mut s = format!("{count} {word} {paper}");
+    if copies > 1 {
+        s.push_str(&format!(" × {copies} copie"));
+    }
+    if duplex {
+        let paper_sheets = count.div_ceil(2).saturating_mul(copies);
+        s.push_str(&format!(
+            " = {paper_sheets} {} di carta",
+            if paper_sheets == 1 { "foglio" } else { "fogli" }
+        ));
+    } else if copies > 1 {
+        s.push_str(&format!(" = {}", count.saturating_mul(copies)));
+    }
+    s
+}
+
+/// Serve un retro bianco in fondo al PDF: fronte e retro, più copie e un numero dispari di fogli.
+fn needs_blank_back(count: usize, copies: u32, duplex: Duplex) -> bool {
+    duplex != Duplex::Off && copies > 1 && count % 2 == 1
+}
+
 /// Il PDF di stampa: per ogni foglio la pagina messa al suo posto, ritagliata al tassello, con la
 /// didascalia; tutto passato per la correzione della stampante.
 #[allow(clippy::too_many_arguments)]
@@ -1520,11 +1612,18 @@ fn build(
     true_mm: f64,
     cad_unit_mm: f64,
     margin: f64,
+    blank_back: bool,
 ) -> Result<Vec<u8>, String> {
     let _ = cad_unit_mm;
     // La sorgente: per i disegni la si rifà con le linee dello spessore giusto sulla carta.
     let file = match source {
-        Source::Pdf(bytes) => PdfFile::from_bytes(bytes.as_ref().clone()).map_err(|e| e.to_string())?,
+        Source::Pdf(bytes) => {
+            let file = PdfFile::from_bytes(bytes.as_ref().clone()).map_err(|e| e.to_string())?;
+            // Timbri, commenti e campi compilati si vedono nell'anteprima ma stanno fuori dal
+            // contenuto della pagina: si disegnano dentro, se no il foglio li perde (#26). Se
+            // non si riesce si stampa almeno la pagina.
+            file.with_annotations_drawn().unwrap_or(file)
+        }
         Source::Image(img, size) => {
             let mut png = Vec::new();
             img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -1666,6 +1765,14 @@ fn build(
             lines: Vec::new(),
         });
     }
+    if blank_back && let Some(last) = sheets.last() {
+        nest.push(NestSheet {
+            width: last.size.w,
+            height: last.size.h,
+            pieces: Vec::new(),
+            lines: Vec::new(),
+        });
+    }
     let doc = winfiles_pdf_edit::nest_document(&sources, &nest, None).map_err(|e| e.to_string())?;
     doc.to_bytes().map_err(|e| e.to_string())
 }
@@ -1724,6 +1831,7 @@ mod tests {
             1.0,
             1.0,
             4.0,
+            false,
         )
         .unwrap();
         let pages = winfiles_thumbs::PdfPages::open(pdf).unwrap();
@@ -1774,6 +1882,7 @@ mod tests {
             1.0,
             1.0,
             4.0,
+            false,
         )
         .unwrap();
         let pages = winfiles_thumbs::PdfPages::open(pdf).unwrap();
@@ -1790,6 +1899,74 @@ mod tests {
         assert!(r > 200 && g < 60 && b < 60, "{r} {g} {b}");
         let (r, g, b) = px(((e + s * 120.0) * k) as u32, ((f + s * 150.0) * k) as u32);
         assert!(r > 200 && g > 200 && b > 200, "{r} {g} {b}");
+    }
+
+    /// Un PDF A4 vuoto con un timbro blu (annotazione) a tutta pagina, fra 100 e 500 punti.
+    fn stamped_a4() -> Vec<u8> {
+        let ap = "0 0 1 rg 0 0 10 10 re f";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Annots [4 0 R] >>"
+                .to_string(),
+            "<< /Type /Annot /Subtype /Stamp /Rect [100 100 500 500] /F 4 /AP << /N 5 0 R >> >>".to_string(),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{ap}\nendstream",
+                ap.len() + 1
+            ),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for off in offsets {
+            out.extend(format!("{off:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn i_timbri_del_pdf_vanno_in_stampa() {
+        // Segnalazione #26: i timbri si vedevano nell'anteprima ma non uscivano sul foglio.
+        let c = Choice {
+            caption: false,
+            mode: Mode::Fit,
+            ..Choice::default()
+        };
+        let sheets = plan(0, Size::new(210.0, 297.0), 1.0, &c);
+        let pdf = build(
+            &Source::Pdf(Arc::new(stamped_a4())),
+            &sheets,
+            &[None],
+            &BTreeMap::new(),
+            None,
+            1.0,
+            1.0,
+            4.0,
+            false,
+        )
+        .unwrap();
+        let pages = winfiles_thumbs::PdfPages::open(pdf).unwrap();
+        let img = pages.render(0, 297).unwrap();
+        // Il centro del timbro (300 punti da sinistra, 542 dall'alto) sul foglio.
+        let [s, e, f] = sheets[0].place;
+        let k = img.width as f64 / sheets[0].size.w;
+        let mm = |pt: f64| pt * 25.4 / 72.0;
+        let (x, y) = (((e + s * mm(300.0)) * k) as u32, ((f + s * mm(542.0)) * k) as u32);
+        let i = ((y * img.width + x) * 4) as usize;
+        let (r, g, b) = (img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]);
+        assert!(r < 60 && g < 60 && b > 200, "{r} {g} {b}");
     }
 
     #[test]
@@ -1928,9 +2105,80 @@ mod tests {
             1.0,
             1.0,
             4.0,
+            false,
         )
         .unwrap();
         let pages = winfiles_thumbs::PdfPages::open(pdf).unwrap();
         assert_eq!(pages.len(), sheets.len());
+    }
+
+    #[test]
+    fn fronte_e_retro_solo_senza_tasselli_e_se_la_stampante_lo_sa_fare() {
+        let c = Choice {
+            sides: Sides::LongEdge,
+            ..Choice::default()
+        };
+        assert_eq!(c.duplex(None), Duplex::LongEdge);
+        assert_eq!(c.duplex(Some(true)), Duplex::LongEdge);
+        assert_eq!(c.duplex(Some(false)), Duplex::Off);
+        let tiles = Choice { tiles: true, ..c };
+        assert_eq!(tiles.duplex(Some(true)), Duplex::Off);
+        assert_eq!(Choice::default().duplex(Some(true)), Duplex::Off);
+    }
+
+    #[test]
+    fn la_scelta_del_fronte_e_retro_si_ricorda() {
+        let c = Choice {
+            sides: Sides::ShortEdge,
+            ..Choice::default()
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Choice>(&json).unwrap().sides,
+            Sides::ShortEdge
+        );
+        // Le impostazioni scritte prima del fronte e retro restano leggibili.
+        let old: Choice = serde_json::from_str(r#"{"margin":6.0}"#).unwrap();
+        assert_eq!(old.sides, Sides::One);
+    }
+
+    #[test]
+    fn il_riepilogo_conta_i_fogli_di_carta() {
+        assert_eq!(summary_text(3, "A4", 1, false), "3 fogli A4");
+        assert_eq!(summary_text(3, "A4", 2, false), "3 fogli A4 × 2 copie = 6");
+        assert_eq!(summary_text(3, "A4", 1, true), "3 facciate A4 = 2 fogli di carta");
+        assert_eq!(
+            summary_text(3, "A4", 2, true),
+            "3 facciate A4 × 2 copie = 4 fogli di carta"
+        );
+        assert_eq!(
+            summary_text(1, "A3", 1, true),
+            "1 facciata A3 = 1 foglio di carta"
+        );
+    }
+
+    #[test]
+    fn con_piu_copie_e_fogli_dispari_un_retro_bianco_in_fondo() {
+        assert!(needs_blank_back(3, 2, Duplex::LongEdge));
+        assert!(!needs_blank_back(3, 1, Duplex::LongEdge));
+        assert!(!needs_blank_back(4, 2, Duplex::ShortEdge));
+        assert!(!needs_blank_back(3, 2, Duplex::Off));
+        let page = winfiles_cad::text_page(210.0, 297.0, &[], &[[0.0, 0.0, 210.0, 297.0]]).unwrap();
+        let sheets = plan(0, Size::new(210.0, 297.0), 1.0, &a4());
+        let caps = vec![None; sheets.len()];
+        let pdf = build(
+            &Source::Pdf(Arc::new(page)),
+            &sheets,
+            &caps,
+            &BTreeMap::new(),
+            None,
+            1.0,
+            1.0,
+            4.0,
+            true,
+        )
+        .unwrap();
+        let pages = winfiles_thumbs::PdfPages::open(pdf).unwrap();
+        assert_eq!(pages.len(), sheets.len() + 1);
     }
 }

@@ -17,12 +17,14 @@ use winfiles_geom::{Paper, Size, pt_to_mm};
 mod details;
 mod frame;
 mod illustrator;
+mod marks;
 mod nesting;
 mod paths;
 mod spots;
 
 pub use details::{Details, PageBoxes};
 pub use frame::{BleedMode, BleedSpec};
+pub use marks::rounded_rect;
 pub use nesting::{
     Contours, MAX_SHEET_MM, NestSheet, SheetPiece, die_shape, grow_shape, nest_document, shape_area,
     shape_bounds, split_shape,
@@ -172,6 +174,18 @@ impl PdfFile {
     /// pagina intera come BleedBox.
     pub fn set_trim(&mut self, page: usize, finished: [f64; 4]) -> Result<(), EditError> {
         paths::set_trim(&mut self.0, page, finished)
+    }
+
+    /// Una copia con timbri, commenti, campi e firme disegnati nel contenuto delle pagine, come li
+    /// mostra l'anteprima: per stampare la pagina con [`nest_document`], che copia solo il
+    /// contenuto. Il file di partenza non cambia.
+    pub fn with_annotations_drawn(&self) -> Result<PdfFile, EditError> {
+        let mut doc = self.0.clone();
+        let mut any = 0usize;
+        for page in 0..self.page_count() {
+            any = any.saturating_add(frame::draw_annotations(&mut doc, page)?);
+        }
+        Ok(if any == 0 { self.clone() } else { PdfFile(doc) })
     }
 }
 
@@ -625,6 +639,31 @@ impl Editor {
             return Err(EditError::Invalid("fustella vuota".into()));
         }
         self.edit("Crea fustella", |d| paths::draw_die(d, page, outlines, die))
+    }
+
+    /// Disegna sopra la pagina una fustella rettangolare esattamente sul formato finito `finished`
+    /// (mm della pagina come si vede: sinistra, alto, destra, basso), con gli angoli arrotondati
+    /// di `radius` mm. La pagina e l'abbondanza restano come sono; con `write_trim` il formato
+    /// finito si scrive anche come TrimBox (e la pagina come BleedBox), nello stesso passo.
+    pub fn add_die_rect(
+        &mut self,
+        page: usize,
+        finished: [f64; 4],
+        radius: f64,
+        die: &NewDie,
+        write_trim: bool,
+    ) -> Result<(), EditError> {
+        let outline = marks::rounded_rect(finished, radius);
+        if outline.len() < 4 || finished[2] - finished[0] < 1.0 || finished[3] - finished[1] < 1.0 {
+            return Err(EditError::Invalid("formato finito non valido".into()));
+        }
+        self.edit("Crea fustella a misura", |d| {
+            paths::draw_die(d, page, &[outline], die)?;
+            if write_trim {
+                paths::set_trim(d, page, finished)?;
+            }
+            Ok(())
+        })
     }
 
     /// Il PDF porta la copia del file di Illustrator, quella che Illustrator apre al posto delle

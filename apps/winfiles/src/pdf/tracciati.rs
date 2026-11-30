@@ -243,6 +243,14 @@ pub struct PathTool {
     die_sat: f64,
     /// La fustella dal contorno della grafica.
     pub outline: super::contorno::OutlineDie,
+    /// La fustella a misura: il formato finito scelto a mano (altrimenti il primo che si trova).
+    rect_choice: Option<Finish>,
+    /// Il raggio dei suoi angoli in mm.
+    rect_radius: f64,
+    /// Scrive anche il formato finito come TrimBox.
+    rect_trim: bool,
+    /// Il rettangolo da mostrare sulla pagina mentre il puntatore è sul pulsante.
+    rect_hover: Option<[f64; 4]>,
 }
 
 impl Default for PathTool {
@@ -281,6 +289,10 @@ impl Default for PathTool {
             die_hue: 0.0,
             die_sat: 0.0,
             outline: Default::default(),
+            rect_choice: None,
+            rect_radius: 0.0,
+            rect_trim: false,
+            rect_hover: None,
         }
     }
 }
@@ -543,6 +555,16 @@ pub enum Request {
     Die(Vec<PathId>, NewDie),
     /// Crea la fustella dai contorni della grafica (mm della pagina come si vede).
     DieOutline(Vec<Vec<[f64; 2]>>, NewDie),
+    /// Crea una fustella rettangolare sul formato finito, senza toccare la pagina.
+    DieRect {
+        /// Il formato finito, mm della pagina come si vede: sinistra, alto, destra, basso.
+        finished: [f64; 4],
+        /// Il raggio degli angoli in mm (0: angoli vivi).
+        radius: f64,
+        die: NewDie,
+        /// Scrive anche il formato finito come TrimBox.
+        write_trim: bool,
+    },
 }
 
 /// Distanza dal punto `p` al segmento `a`–`b`.
@@ -657,6 +679,8 @@ fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
 pub enum Finish {
     /// Il TrimBox del PDF.
     Trim,
+    /// Il rettangolo indicato dai crocini (segni di taglio).
+    Marks,
     /// Il rettangolo attorno alla fustella di taglio.
     Die,
     /// Il rettangolo attorno al filetto in quadricromia che sembra una fustella.
@@ -674,6 +698,7 @@ impl Finish {
     pub fn label(self) -> &'static str {
         match self {
             Finish::Trim => "TrimBox del PDF",
+            Finish::Marks => "Crocini",
             Finish::Die => "Fustella",
             Finish::Hairline => "Filetto",
             Finish::Art => "Grafica, senza il bianco attorno",
@@ -686,6 +711,7 @@ impl Finish {
     fn origin(self) -> &'static str {
         match self {
             Finish::Trim => "dal TrimBox",
+            Finish::Marks => "dai crocini",
             Finish::Die => "dalla fustella",
             Finish::Hairline => "dal filetto",
             Finish::Art => "dalla grafica",
@@ -740,6 +766,17 @@ pub fn bleed_beyond(f: [f64; 4], content: [f64; 4]) -> [f64; 4] {
 pub fn check(scan: &PageScan, inks: &[InkName]) -> Check {
     let mut dies: Vec<(String, Role, Group)> = Vec::new();
     let mut suspects: Vec<Group> = Vec::new();
+    // I crocini non sono filetti sospetti: linee corte aperte fuori dal formato che indicano.
+    let marks = scan.crop_marks();
+    let is_mark = |p: &PathInfo| {
+        marks.is_some_and(|m| {
+            let b = p.bounds;
+            p.fill.is_none()
+                && !p.closed()
+                && p.length <= CROP_MARK_MAX * p.parts.len().max(1) as f64
+                && (b[2] <= m[0] + 0.3 || b[0] >= m[2] - 0.3 || b[3] <= m[1] + 0.3 || b[1] >= m[3] - 0.3)
+        })
+    };
     let mut content: Option<[f64; 4]> = None;
     let page = [0.0, 0.0, scan.width, scan.height];
     let clip = |b: [f64; 4]| {
@@ -797,6 +834,7 @@ pub fn check(scan: &PageScan, inks: &[InkName]) -> Check {
         if let (Some(l), None) = (&p.line, &p.fill)
             && l.ink.is_process()
             && l.width <= HAIRLINE_MAX
+            && !is_mark(p)
         {
             match suspects
                 .iter_mut()
@@ -841,6 +879,14 @@ pub fn check(scan: &PageScan, inks: &[InkName]) -> Check {
     let mut sources = Vec::new();
     if let Some(t) = scan.trim {
         sources.push((t, Finish::Trim));
+    }
+    // I crocini, se non dicono la stessa cosa del TrimBox.
+    if let Some(m) = marks
+        && scan
+            .trim
+            .is_none_or(|t| t.iter().zip(m).any(|(a, b)| (a - b).abs() > 0.1))
+    {
+        sources.push((m, Finish::Marks));
     }
     if let Some(d) = die_bounds {
         sources.push((d, Finish::Die));
@@ -1112,6 +1158,20 @@ impl PathTool {
             self.marquee = None;
         }
         self.outline.paint(ui, paper, w, rgb32(cmyk_rgb(self.die_cmyk)));
+        // La fustella a misura che si sta per creare.
+        if let Some(r) = self.rect_hover {
+            let pts: Vec<Pos2> = winfiles_pdf_edit::rounded_rect(r, self.rect_radius)
+                .into_iter()
+                .map(to_screen)
+                .collect();
+            let colour = rgb32(cmyk_rgb(self.die_cmyk));
+            ui.painter().add(egui::Shape::closed_line(
+                pts.clone(),
+                Stroke::new(4.0, egui::Color32::WHITE),
+            ));
+            ui.painter()
+                .add(egui::Shape::closed_line(pts, Stroke::new(2.0, colour)));
+        }
     }
 
     /// Il pannello a destra: controllo della pagina, tracciati scelti, cambi.
@@ -1150,6 +1210,8 @@ impl PathTool {
                 let c = check(&scan, inks);
                 self.check_card(ui, &scan, &c, unit, spots);
                 ui.add_space(8.0);
+                let rect = self.rect_card(ui, &c, &scan, unit, inks);
+                ui.add_space(8.0);
                 let bleed = self.bleed_card(ui, &c, &scan, unit);
                 if c.finished.is_some() {
                     ui.add_space(8.0);
@@ -1158,6 +1220,7 @@ impl PathTool {
                 ui.add_space(8.0);
                 request = self
                     .selection_card(ui, &scan, inks, unit, spots)
+                    .or(rect)
                     .or(bleed)
                     .or(outline);
                 if !busy {
@@ -1309,6 +1372,207 @@ impl PathTool {
                 );
             }
         });
+    }
+
+    /// La fustella rettangolare a misura del formato finito: la pagina e l'abbondanza restano.
+    fn rect_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &Check,
+        scan: &PageScan,
+        unit: Unit,
+        inks: &mut Vec<InkName>,
+    ) -> Option<Request> {
+        let t = Tokens::get(ui.ctx());
+        // Con dei tracciati scelti si propone per primo il loro rettangolo.
+        let chosen = scan
+            .paths
+            .iter()
+            .filter(|p| self.selected.contains(&p.id))
+            .fold(None, |acc, p| Some(union(acc, p.visible)));
+        let mut sources = c.sources.clone();
+        if let Some(b) = chosen {
+            sources.insert(0, (b, Finish::Selection));
+        }
+        let auto = sources.first().copied()?;
+        let (finished, from) = self
+            .rect_choice
+            .and_then(|f| sources.iter().find(|(_, s)| *s == f).copied())
+            .unwrap_or(auto);
+        let mut request = None;
+        let mut hovered = false;
+        card_frame(ui, |ui| {
+            ui.label(
+                egui::RichText::new("Fustella a misura")
+                    .font(semibold(13.0))
+                    .color(t.text_strong),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Un rettangolo in tinta piatta esattamente sul formato finito. La pagina, \
+                         l'abbondanza e i crocini restano come sono.",
+                    )
+                    .size(12.0)
+                    .color(t.text_dim),
+                )
+                .wrap(),
+            );
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Formato finito").color(t.text_dim));
+            let size = |r: [f64; 4]| {
+                winfiles_geom::format_size(winfiles_geom::Size::new(r[2] - r[0], r[3] - r[1]), unit)
+            };
+            egui::ComboBox::from_id_salt("fustella-misura-finito")
+                .icon(crate::fluent::combo_icon)
+                .selected_text(format!("{} · {}", size(finished), from.origin()))
+                .width(ui.available_width() - 8.0)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for (r, f) in &sources {
+                        if ui
+                            .selectable_label(*f == from, format!("{}: {}", f.label(), size(*r)))
+                            .clicked()
+                        {
+                            self.rect_choice = Some(*f);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Dove passa la fustella: il TrimBox del PDF, i crocini, o un altro riquadro");
+            if from == Finish::Page {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "Niente TrimBox né crocini: la fustella va sul bordo della pagina.",
+                        )
+                        .size(12.0)
+                        .color(t.warning),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(6.0);
+            let mm_field = |ui: &mut egui::Ui, v: &mut f64, max: f64, decimals: usize| {
+                crate::fluent::number(
+                    ui,
+                    90.0,
+                    egui::DragValue::new(v)
+                        .range(0.0..=max)
+                        .speed(0.05)
+                        .custom_formatter(move |v, _| format!("{} mm", format_number(v, decimals, true)))
+                        .custom_parser(|text| {
+                            let clean = text.trim().trim_end_matches("mm").trim().replace(',', ".");
+                            clean.parse::<f64>().ok()
+                        }),
+                )
+            };
+            let label = |ui: &mut egui::Ui, text: &str| {
+                ui.allocate_ui_with_layout(
+                    vec2(64.0, 20.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(64.0);
+                        ui.label(egui::RichText::new(text).color(t.text_dim));
+                    },
+                );
+            };
+            ui.horizontal(|ui| {
+                label(ui, "Tinta");
+                let edit = egui::TextEdit::singleline(&mut self.die_name)
+                    .hint_text("Nome della tinta")
+                    .desired_width((ui.available_width() - 48.0).max(60.0));
+                crate::fluent::text_field(ui, edit);
+                egui::ComboBox::from_id_salt("fustella-misura-nomi")
+                    .icon(crate::fluent::combo_icon)
+                    .selected_text("")
+                    .width(28.0)
+                    .show_ui(ui, |ui| {
+                        for i in inks.iter() {
+                            let text = format!("{}  ·  {}", i.name, i.role.label());
+                            if ui.selectable_label(self.die_name == i.name, text).clicked() {
+                                self.die_name = i.name.clone();
+                                self.die_cmyk = i.color();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("I nomi usati di recente");
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                label(ui, "Spessore");
+                mm_field(ui, &mut self.die_width, 5.0, 2);
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                label(ui, "Angoli");
+                mm_field(ui, &mut self.rect_radius, 500.0, 1)
+                    .on_hover_text("Il raggio degli angoli arrotondati; 0 per gli angoli vivi");
+            });
+            if from != Finish::Trim {
+                ui.add_space(4.0);
+                ui.add(crate::fluent::checkbox(
+                    &mut self.rect_trim,
+                    "Scrivi anche il TrimBox",
+                ))
+                .on_hover_text(
+                    "Il formato finito diventa il TrimBox e la pagina il BleedBox. Attenzione: \
+                     un RIP impostato per tagliare al TrimBox poi non stampa l'abbondanza",
+                );
+            }
+            if !c.dies.is_empty() {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("La pagina ha già una fustella: se ne aggiunge un'altra.")
+                            .size(12.0)
+                            .color(t.warning),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(8.0);
+            let name = self.die_name.trim().to_string();
+            let ok = !name.is_empty();
+            let go = egui::Button::new(
+                egui::RichText::new("Crea fustella a misura")
+                    .font(semibold(13.5))
+                    .color(if ok { t.on_primary } else { t.text_disabled }),
+            )
+            .fill(if ok { t.primary } else { t.button })
+            .min_size(vec2(ui.available_width(), 32.0));
+            let resp = ui
+                .add_enabled(ok, go)
+                .on_hover_text(format!(
+                    "Disegna sopra la pagina la fustella «{name}» di {} in sovrastampa, linea da {} mm",
+                    size(finished),
+                    format_number(self.die_width, 2, true)
+                ))
+                .on_disabled_hover_text("Scrivi il nome della tinta");
+            hovered = resp.hovered();
+            if resp.clicked() {
+                let role = match role_of(inks, &name) {
+                    Role::Other => Role::Cut,
+                    r => r,
+                };
+                let cmyk = self.die_cmyk;
+                remember(inks, &name, role, cmyk);
+                request = Some(Request::DieRect {
+                    finished,
+                    radius: self.rect_radius,
+                    die: NewDie {
+                        name,
+                        cmyk,
+                        width: self.die_width,
+                        overprint: true,
+                    },
+                    write_trim: self.rect_trim && from != Finish::Trim,
+                });
+            }
+        });
+        self.rect_hover = hovered.then_some(finished);
+        request
     }
 
     /// Crea l'abbondanza che manca attorno al formato finito.
@@ -2347,6 +2611,67 @@ fn card_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un PDF di una pagina 200 × 150 punti con questo contenuto.
+    fn one_page(content: &str) -> PageScan {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Contents 4 0 R /Resources << >> >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len() + 1
+            ),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(b"xref\n0 5\n0000000000 65535 f \n");
+        for off in offsets {
+            out.extend(format!("{off:010} 00000 n \n").bytes());
+        }
+        out.extend(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+        winfiles_pdf_edit::PdfFile::from_bytes(out)
+            .unwrap()
+            .scan_page(0)
+            .unwrap()
+    }
+
+    #[test]
+    fn i_crocini_danno_il_formato_finito_e_non_sono_filetti_sospetti() {
+        let scan = one_page(
+            "1 0 0 rg 20 20 160 110 re f 0 0 0 1 K 0.25 w \
+             30 5 m 30 15 l S 170 5 m 170 15 l S 30 135 m 30 145 l S 170 135 m 170 145 l S \
+             5 30 m 15 30 l S 185 30 m 195 30 l S 5 120 m 15 120 l S 185 120 m 195 120 l S",
+        );
+        let c = check(&scan, &default_inks());
+        assert!(c.suspects.is_empty(), "{:?}", c.suspects);
+        let (f, from) = c.finished.unwrap();
+        assert_eq!(from, Finish::Marks);
+        assert!((f[2] - f[0] - winfiles_geom::pt_to_mm(140.0)).abs() < 0.05);
+        // L'abbondanza si misura dai crocini: 10 punti per lato.
+        for b in c.bleed.unwrap() {
+            assert!((b - winfiles_geom::pt_to_mm(10.0)).abs() < 0.05, "{b}");
+        }
+    }
+
+    #[test]
+    fn un_filetto_chiuso_resta_sospetto_anche_con_i_crocini() {
+        let scan = one_page(
+            "0 0 0 1 K 0.25 w \
+             30 5 m 30 15 l S 170 5 m 170 15 l S 30 135 m 30 145 l S 170 135 m 170 145 l S \
+             5 30 m 15 30 l S 185 30 m 195 30 l S 5 120 m 15 120 l S 185 120 m 195 120 l S \
+             0 1 0 0 K 30 30 140 90 re S",
+        );
+        let c = check(&scan, &default_inks());
+        assert_eq!(c.suspects.len(), 1);
+        assert_eq!(c.suspects[0].ids.len(), 1);
+    }
 
     #[test]
     fn il_ruolo_si_indovina_dal_nome() {

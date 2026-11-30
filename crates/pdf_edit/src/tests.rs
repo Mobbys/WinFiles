@@ -1734,3 +1734,219 @@ fn ogni_copia_porta_solo_i_suoi_tracciati() {
     }
     assert!(is_white(pixel(&img, 100, 50)));
 }
+
+/// Una pagina 200 × 100 punti vuota con tre annotazioni: un timbro blu (aspetto 10 × 10 messo in
+/// un riquadro 20 × 20), un commento nascosto verde e un campo a stati ("On" blu).
+fn annotated_page() -> PdfFile {
+    let blue = "0 0 1 rg 0 0 10 10 re f";
+    let green = "0 1 0 rg 0 0 10 10 re f";
+    let form = |s: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{s}\nendstream",
+            s.len() + 1
+        )
+    };
+    let bytes = pdf_extra(
+        &[TestPage {
+            media: [0.0, 0.0, 200.0, 100.0],
+            trim: None,
+            rotate: 0,
+            content: "",
+            resources: "<< >> /Annots [5 0 R 7 0 R 8 0 R]",
+        }],
+        &[
+            "<< /Type /Annot /Subtype /Stamp /Rect [100 40 120 60] /F 4 /AP << /N 6 0 R >> >>",
+            &form(blue),
+            "<< /Type /Annot /Subtype /Square /Rect [20 20 40 40] /F 2 /AP << /N 9 0 R >> >>",
+            "<< /Type /Annot /Subtype /Widget /Rect [150 20 170 40] /AS /On /AP << /N << /On 6 0 R /Off 9 0 R >> >> >>",
+            &form(green),
+        ],
+    );
+    PdfFile::from_bytes(bytes).unwrap()
+}
+
+/// La pagina intera su un foglio della sua misura, come fa la Stampa di Visualizza.
+fn printed(file: &PdfFile) -> (Vec<u8>, u32, u32) {
+    let sheet = NestSheet {
+        width: pt_to_mm(200.0),
+        height: pt_to_mm(100.0),
+        pieces: vec![SheetPiece {
+            source: 0,
+            page: 0,
+            matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            clip: Vec::new(),
+            hide: Vec::new(),
+        }],
+        lines: Vec::new(),
+    };
+    let out = nest_document(&[file], &[sheet], None).unwrap();
+    render(&Pdf::new(out.to_bytes().unwrap()).unwrap(), 0)
+}
+
+#[test]
+fn timbri_e_campi_si_perdevano_in_stampa() {
+    // Il difetto della segnalazione #26: la pagina copiata nel foglio porta solo il contenuto.
+    let img = printed(&annotated_page());
+    assert!(is_white(pixel(&img, 110, 50)));
+}
+
+#[test]
+fn timbri_e_campi_vanno_in_stampa_come_in_anteprima() {
+    let file = annotated_page().with_annotations_drawn().unwrap();
+    let img = printed(&file);
+    // Il timbro, ingrandito al suo riquadro, e il campo nello stato scelto.
+    assert!(is_blue(pixel(&img, 110, 50)), "{:?}", pixel(&img, 110, 50));
+    assert!(is_blue(pixel(&img, 101, 41)));
+    assert!(is_white(pixel(&img, 98, 50)));
+    assert!(is_blue(pixel(&img, 160, 70)));
+    // Il commento nascosto resta nascosto.
+    assert!(is_white(pixel(&img, 30, 70)));
+    // E la pagina stessa, riletta, mostra il timbro una volta sola (niente più annotazioni).
+    let again = render(&Pdf::new(file.to_bytes().unwrap()).unwrap(), 0);
+    assert!(is_blue(pixel(&again, 110, 50)));
+    let page = organize::pages(&file.0).unwrap()[0].obj;
+    assert!(file.0.get(page).as_dict().unwrap().get(b"Annots").is_none());
+}
+
+#[test]
+fn senza_annotazioni_la_pagina_resta_uguale() {
+    let file = PdfFile::from_bytes(pdf(&[page([0.0, 0.0, 200.0, 100.0], 0, RED_TOP_LEFT)])).unwrap();
+    let drawn = file.with_annotations_drawn().unwrap();
+    assert_eq!(drawn.to_bytes().unwrap(), file.to_bytes().unwrap());
+}
+
+/// Pagina 200 × 150 punti: grafica rossa da 20 a 180 × da 20 a 130 (abbondanza di 10 punti) e
+/// crocini neri sul formato finito da 30 a 170 × da 30 a 120.
+const WITH_CROP_MARKS: &str = "1 0 0 rg 20 20 160 110 re f 0 0 0 1 K 0.25 w \
+     30 5 m 30 15 l S 170 5 m 170 15 l S 30 135 m 30 145 l S 170 135 m 170 145 l S \
+     5 30 m 15 30 l S 185 30 m 195 30 l S 5 120 m 15 120 l S 185 120 m 195 120 l S";
+
+fn die_taglio() -> NewDie {
+    NewDie {
+        name: "Taglio".into(),
+        cmyk: [0.0, 1.0, 0.0, 0.0],
+        width: 0.5,
+        overprint: true,
+    }
+}
+
+#[test]
+fn i_crocini_danno_il_formato_finito() {
+    let e = editor(&[page([0.0, 0.0, 200.0, 150.0], 0, WITH_CROP_MARKS)]);
+    let scan = e.scan_page(0).unwrap();
+    let f = scan.crop_marks().expect("crocini trovati");
+    let want = [30.0, 30.0, 170.0, 120.0].map(pt_to_mm);
+    for (a, b) in f.iter().zip(want) {
+        assert!(near(*a, b), "{f:?} invece di {want:?}");
+    }
+}
+
+#[test]
+fn i_crocini_in_un_unico_tracciato_e_su_pagina_ruotata() {
+    // Gli stessi crocini in un tracciato solo, su una pagina girata di un quarto: il formato
+    // finito si legge sulla pagina come si vede (150 × 200 punti).
+    let content = "1 0 0 rg 20 20 160 110 re f 0 0 0 1 K 0.25 w \
+         30 5 m 30 15 l 170 5 m 170 15 l 30 135 m 30 145 l 170 135 m 170 145 l \
+         5 30 m 15 30 l 185 30 m 195 30 l 5 120 m 15 120 l 185 120 m 195 120 l S";
+    let e = editor(&[page([0.0, 0.0, 200.0, 150.0], 90, content)]);
+    let f = e.scan_page(0).unwrap().crop_marks().expect("crocini trovati");
+    assert!(near(f[2] - f[0], pt_to_mm(90.0)), "{f:?}");
+    assert!(near(f[3] - f[1], pt_to_mm(140.0)), "{f:?}");
+}
+
+#[test]
+fn linee_corte_dentro_il_lavoro_non_sono_crocini() {
+    // Righe corte di una tabella, dentro la grafica: nessun formato finito.
+    let content = "1 0 0 rg 20 20 160 110 re f 0 0 0 1 K 0.25 w \
+         40 40 m 40 50 l S 160 40 m 160 50 l S 40 100 m 50 100 l S 150 60 m 160 60 l S";
+    let e = editor(&[page([0.0, 0.0, 200.0, 150.0], 0, content)]);
+    assert_eq!(e.scan_page(0).unwrap().crop_marks(), None);
+    // E una pagina senza linee.
+    let e = editor(&[page([0.0, 0.0, 200.0, 100.0], 0, RED_TOP_LEFT)]);
+    assert_eq!(e.scan_page(0).unwrap().crop_marks(), None);
+}
+
+#[test]
+fn fustella_a_misura_dai_crocini_tiene_l_abbondanza() {
+    let mut e = editor(&[page([0.0, 0.0, 200.0, 150.0], 0, WITH_CROP_MARKS)]);
+    let before = e.pages()[0].size;
+    let f = e.scan_page(0).unwrap().crop_marks().unwrap();
+    e.add_die_rect(0, f, 0.0, &die_taglio(), false).unwrap();
+    // La pagina non cambia: stessa misura, niente TrimBox.
+    let after = e.pages()[0].size;
+    assert!(near(before.w, after.w) && near(before.h, after.h));
+    let scan = e.scan_page(0).unwrap();
+    assert_eq!(scan.trim, None);
+    let die: Vec<_> = scan
+        .paths
+        .iter()
+        .filter(
+            |p| matches!(&p.line, Some(l) if matches!(&l.ink, Ink::Spot { name, .. } if name == "Taglio")),
+        )
+        .collect();
+    assert_eq!(die.len(), 1);
+    assert!(die[0].closed());
+    for (a, b) in die[0].bounds.iter().zip(f) {
+        assert!(near(*a, b), "{:?} invece di {f:?}", die[0].bounds);
+    }
+    // L'abbondanza rossa c'è ancora fuori dalla fustella.
+    let img = render(&reread(&e), 0);
+    assert!(is_red(pixel(&img, 24, 75)), "{:?}", pixel(&img, 24, 75));
+    assert!(is_red(pixel(&img, 100, 125)));
+    // Si annulla in un passo.
+    assert!(e.undo());
+    assert!(
+        e.scan_page(0)
+            .unwrap()
+            .paths
+            .iter()
+            .all(|p| p.line.as_ref().is_none_or(|l| !matches!(l.ink, Ink::Spot { .. })))
+    );
+}
+
+#[test]
+fn fustella_a_misura_scrive_il_trimbox_se_chiesto() {
+    let mut e = editor(&[page([0.0, 0.0, 200.0, 150.0], 0, WITH_CROP_MARKS)]);
+    let f = e.scan_page(0).unwrap().crop_marks().unwrap();
+    e.add_die_rect(0, f, 3.0, &die_taglio(), true).unwrap();
+    let scan = e.scan_page(0).unwrap();
+    let trim = scan.trim.expect("TrimBox scritto");
+    for (a, b) in trim.iter().zip(f) {
+        assert!(near(*a, b), "{trim:?}");
+    }
+    // Un solo passo da annullare per fustella e TrimBox.
+    assert!(e.undo());
+    assert_eq!(e.scan_page(0).unwrap().trim, None);
+}
+
+#[test]
+fn fustella_a_misura_non_valida() {
+    let mut e = editor(&[page([0.0, 0.0, 200.0, 150.0], 0, WITH_CROP_MARKS)]);
+    assert!(
+        e.add_die_rect(0, [10.0, 10.0, 10.5, 50.0], 0.0, &die_taglio(), false)
+            .is_err()
+    );
+    assert!(
+        e.add_die_rect(0, [f64::NAN, 10.0, 50.0, 50.0], 0.0, &die_taglio(), false)
+            .is_err()
+    );
+    assert!(!e.undo());
+}
+
+#[test]
+fn rettangolo_con_angoli_arrotondati() {
+    let r = [10.0, 20.0, 110.0, 70.0];
+    assert_eq!(rounded_rect(r, 0.0).len(), 4);
+    let round = rounded_rect(r, 5.0);
+    assert!(round.len() > 32);
+    // Tutti i punti dentro il rettangolo e sui suoi lati; nessun punto nell'angolo vivo.
+    for p in &round {
+        assert!(p[0] >= r[0] - 1e-9 && p[0] <= r[2] + 1e-9 && p[1] >= r[1] - 1e-9 && p[1] <= r[3] + 1e-9);
+        assert!((p[0] - r[0]).hypot(p[1] - r[1]) > 1.0);
+    }
+    // Il raggio non supera metà del lato corto: diventa una pillola.
+    let pill = rounded_rect(r, 1000.0);
+    let top = pill.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+    assert!((top - r[1]).abs() < 1e-6);
+    assert!(rounded_rect([0.0, 0.0, -1.0, 5.0], 2.0).is_empty());
+}
