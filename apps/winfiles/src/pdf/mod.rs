@@ -2343,6 +2343,28 @@ impl PdfModule {
                 });
                 self.paths.outline.on = false;
             }
+            Some(tracciati::Request::DieRect {
+                finished,
+                radius,
+                die,
+                write_trim,
+            }) => {
+                self.apply(|e| {
+                    e.add_die_rect(page, finished, radius, &die, write_trim)?;
+                    let size = winfiles_geom::format_size(
+                        winfiles_geom::Size::new(finished[2] - finished[0], finished[3] - finished[1]),
+                        unit,
+                    );
+                    Ok(if write_trim {
+                        format!(
+                            "Fustella «{}» di {size} creata, formato finito scritto nel PDF",
+                            die.name.trim()
+                        )
+                    } else {
+                        format!("Fustella «{}» di {size} creata", die.name.trim())
+                    })
+                });
+            }
             Some(tracciati::Request::Die(ids, die)) => {
                 self.apply(|e| {
                     let n = e.add_die(page, &ids, &die)?;
