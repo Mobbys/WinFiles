@@ -52,6 +52,15 @@ impl Default for RectDie {
     }
 }
 
+/// Dove sta la scheda: su quante pagine si crea (per il pulsante), se la pagina ha già una
+/// fustella, il testo del pulsante.
+#[derive(Clone, Copy, Debug)]
+pub struct Place<'a> {
+    pub pages: usize,
+    pub has_die: bool,
+    pub button: &'a str,
+}
+
 /// Cosa chiede la scheda: il formato finito della pagina che si vede e da dove viene.
 #[derive(Clone, Copy, Debug)]
 pub struct Go {
@@ -97,11 +106,15 @@ impl RectDie {
         ui: &mut egui::Ui,
         sources: &[([f64; 4], Finish)],
         unit: Unit,
-        pages: usize,
-        has_die: bool,
-        button: &str,
+        place: Place<'_>,
+        mut extra: Option<&mut dyn FnMut(&mut egui::Ui) -> bool>,
     ) -> Option<Go> {
         let t = Tokens::get(ui.ctx());
+        let Place {
+            pages,
+            has_die,
+            button,
+        } = place;
         let (finished, from) = self.pick(sources)?;
         let mut go = None;
         let mut hovered = false;
@@ -235,7 +248,16 @@ impl RectDie {
                 );
             }
             ui.add_space(8.0);
-            let ok = !self.name.trim().is_empty();
+            // Altre scelte prima del pulsante (in Visualizza: quali pagine); false se non valide.
+            let extra_ok = match extra.as_mut() {
+                Some(f) => {
+                    let ok = f(ui);
+                    ui.add_space(8.0);
+                    ok
+                }
+                None => true,
+            };
+            let ok = !self.name.trim().is_empty() && extra_ok;
             let text = if pages > 1 && from != Finish::Selection {
                 format!("{button} su {pages} pagine")
             } else {
@@ -263,7 +285,7 @@ impl RectDie {
             let resp = ui
                 .add_enabled(ok, btn)
                 .on_hover_text(hover)
-                .on_disabled_hover_text("Scrivi il nome della tinta");
+                .on_disabled_hover_text("Scrivi il nome della tinta e scegli le pagine");
             hovered = resp.hovered();
             if resp.clicked() {
                 go = Some(Go { finished, from });
@@ -304,7 +326,7 @@ pub fn plan(
     inks: &[InkName],
     mut scan: impl FnMut(usize) -> Option<PageScan>,
 ) -> (Vec<(usize, [f64; 4])>, Vec<usize>) {
-    if go.from == Finish::Selection || pages.len() <= 1 {
+    if go.from == Finish::Selection || pages.is_empty() || pages == [current] {
         return (vec![(current, go.finished)], Vec::new());
     }
     let mut done = Vec::new();
@@ -415,6 +437,20 @@ mod tests {
         };
         let (done, skipped) = plan(go, 2, &[0, 1, 2], &[], |_| None);
         assert_eq!(done, vec![(2, [1.0, 2.0, 30.0, 40.0])]);
+        assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn una_pagina_sola_diversa_da_quella_che_si_vede_si_legge() {
+        let go = Go {
+            finished: [1.0, 2.0, 30.0, 40.0],
+            from: Finish::Trim,
+        };
+        let trim = scan_of(" /TrimBox [10 10 190 140]");
+        let (done, skipped) = plan(go, 0, &[2], &[], |_| Some(trim.clone()));
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].0, 2);
+        assert!((done[0].1[0] - winfiles_geom::pt_to_mm(10.0)).abs() < 0.05);
         assert!(skipped.is_empty());
     }
 

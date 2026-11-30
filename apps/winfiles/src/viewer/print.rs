@@ -349,7 +349,7 @@ pub enum Outcome {
 
 /// Quali pagine stampare di un file a più pagine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PagesMode {
+pub(super) enum PagesMode {
     Current,
     All,
     /// Quelle scritte nel campo "Pagine".

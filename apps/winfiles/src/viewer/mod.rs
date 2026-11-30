@@ -206,6 +206,9 @@ pub struct ViewerModule {
     pub inks: Vec<crate::pdf::tracciati::InkName>,
     /// La fustella a misura (scheda Fustella).
     die: crate::pdf::misura::RectDie,
+    /// Su quali pagine crearla: questa, tutte o quelle scritte in `die_range`.
+    die_pages: print::PagesMode,
+    die_range: String,
     /// Il punto del puntatore sulla pagina, in mm.
     pointer_mm: Option<[f64; 2]>,
     /// Ultimo cambio di pagina con la rotella, per non saltarne dieci con un colpo solo.
@@ -246,6 +249,8 @@ impl ViewerModule {
             cad_dark: true,
             inks: Vec::new(),
             die: Default::default(),
+            die_pages: print::PagesMode::Current,
+            die_range: String::new(),
             pointer_mm: None,
             last_flip: 0.0,
             next_id: 1,
