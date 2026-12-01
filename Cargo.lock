@@ -6693,7 +6693,9 @@ dependencies = [
  "winfiles-pdf-out",
  "winfiles-scene",
  "winfiles-thumbs",
+ "winprint",
  "winresource",
+ "winsafe",
 ]
 
 [[package]]

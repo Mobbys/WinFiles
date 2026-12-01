@@ -33,6 +33,7 @@ mod panels;
 mod pdf;
 mod prefs;
 mod presets;
+mod printer_list;
 mod printing;
 mod quotes;
 mod recent;

@@ -42,6 +42,12 @@ arboard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# L'elenco veloce delle stampanti (issue #32): gli stessi crate e la stessa versione che usa già
+# craft-print, chiamati direttamente per avere i nomi subito e chiedere il fronte e retro dopo.
+[target.'cfg(windows)'.dependencies]
+winprint.workspace = true
+winsafe.workspace = true
+
 # L'icona e la versione dentro winfiles.exe (Esplora file, barra delle applicazioni): ADR 0014.
 [build-dependencies]
 winresource = "0.1.23"
