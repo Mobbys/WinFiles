@@ -2,7 +2,7 @@
 //! stampano alla misura vera (100%), come nel PDF; la riduzione all'area stampabile è una scelta.
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use craft_print::{Duplex, Job, Printer, Scaling};
 use egui::vec2;
@@ -73,9 +73,9 @@ pub fn pick(printers: &[Printer], wanted: Option<String>) -> Option<String> {
     }
 }
 
-/// Le stampanti del sistema, lette in un thread a parte. Su Windows per ogni stampante si chiede
-/// al driver se stampa fronte e retro, e con stampanti di rete o spente la risposta può tardare
-/// secondi: letta qui, bloccava la finestra e il clic su Stampa sembrava perso.
+/// Le stampanti del sistema, lette in un thread a parte (vedi [`crate::printer_list`]): prima
+/// arrivano i nomi, subito, poi il fronte e retro di ognuna. Una nuova finestra parte dall'ultimo
+/// elenco letto nell'app, così non resta vuota mentre si rilegge.
 #[derive(Default)]
 pub struct PrinterScan {
     /// L'ultimo elenco letto; `None` finché non ne è arrivato nessuno.
@@ -89,27 +89,57 @@ impl PrinterScan {
         if self.rx.is_some() {
             return;
         }
+        if self.list.is_none() {
+            self.list = crate::printer_list::last();
+        }
         let (tx, rx) = channel();
         let spawned = std::thread::Builder::new()
             .name("stampanti".into())
             .spawn(move || {
-                // Se l'app è già chiusa non c'è più nessuno a cui dirlo.
-                let _ = tx.send(craft_print::printers());
-                wake();
+                crate::printer_list::scan(|list| {
+                    // Se l'app è già chiusa non c'è più nessuno a cui dirlo.
+                    let _ = tx.send(list);
+                    wake();
+                });
             });
         match spawned {
             Ok(_) => self.rx = Some(rx),
             // Senza thread si legge qui, bloccando un momento la finestra.
-            Err(_) => self.list = Some(craft_print::printers()),
+            Err(_) => {
+                let mut last = None;
+                crate::printer_list::scan(|list| last = Some(list));
+                if let Some(list) = last {
+                    self.store(list);
+                }
+            }
         }
     }
 
-    /// Il nuovo elenco, la volta che arriva.
+    /// L'elenco appena arrivato (prima i nomi, poi col fronte e retro), la volta che arriva.
     pub fn poll(&mut self) -> Option<Vec<Printer>> {
-        let list = self.rx.as_ref()?.try_recv().ok()?;
-        self.rx = None;
+        let rx = self.rx.as_ref()?;
+        let mut latest = None;
+        loop {
+            match rx.try_recv() {
+                Ok(list) => latest = Some(list),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.rx = None;
+                    break;
+                }
+            }
+        }
+        let list = latest?;
+        Some(self.store(list))
+    }
+
+    /// Tiene `list` col fronte e retro già saputo e la ricorda per le altre finestre.
+    fn store(&mut self, list: Vec<Printer>) -> Vec<Printer> {
+        let known = self.list.take().unwrap_or_default();
+        let list = crate::printer_list::keep_known(list, &known);
+        crate::printer_list::remember(&list);
         self.list = Some(list.clone());
-        Some(list)
+        list
     }
 
     /// L'ultimo elenco letto, vuoto se non ne è ancora arrivato nessuno.
