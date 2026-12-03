@@ -74,6 +74,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: winfiles-rilascio
+          # Finisce nella Release: l'artifact serve solo al job successivo.
+          retention-days: 1
           # La DLL delle anteprime in Esplora file (ADR 0036) va nell'MSI accanto all'eseguibile.
           path: |
             target/release/winfiles.exe
@@ -82,6 +84,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: winfiles-menu
+          retention-days: 1
           path: menu/
           if-no-files-found: ignore
 

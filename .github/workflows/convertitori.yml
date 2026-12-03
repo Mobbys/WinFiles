@@ -42,5 +42,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: convertitore-${{ matrix.nome }}
+          # Lo scaricano solo i job successivi della stessa esecuzione (installer e rilascio).
+          retention-days: 1
           path: convertitori/
           if-no-files-found: error
