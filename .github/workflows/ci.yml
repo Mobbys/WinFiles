@@ -65,6 +65,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: winfiles-windows
+          # Serve per provare una modifica non rilasciata (README): due settimane bastano.
+          retention-days: 14
           # La DLL delle anteprime in Esplora file (ADR 0036) va nell'MSI accanto all'eseguibile.
           path: |
             target/release/winfiles.exe
@@ -94,6 +96,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: winfiles-installer
+          # Lo usa solo il job prova-msi di questa stessa esecuzione.
+          retention-days: 7
           path: WinFiles.msi
           if-no-files-found: error
 
